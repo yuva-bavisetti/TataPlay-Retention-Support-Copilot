@@ -1,0 +1,3 @@
+# Preserve the supplied scripts byte-for-byte on Windows checkouts.
+/generate_data.py text eol=lf
+/mock_llm.py text eol=lf

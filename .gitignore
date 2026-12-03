@@ -1,0 +1,41 @@
+# Local assignment and planning material
+/PROJECT_BRIEF.txt
+/DEVELOPMENT_CHECKLIST.md
+/AGENTS.md
+
+# Python environment, bytecode and tool caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Local credentials, editors and machine-specific settings
+.env
+.env.*
+.aws/
+.codex/
+.vscode/
+Thumbs.db
+.DS_Store
+
+# Inputs recreated by generate_data.py. Keep data/clean and data/tataplay.db.
+/data/raw/
+/data/policies/
+*.db-journal
+*.db-shm
+*.db-wal
+
+# Charts and media are excluded from the submission.
+*.png
+*.jpg
+*.jpeg
+*.svg
+*.gif
+*.webp
+*.pdf
+*.ppt
+*.pptx
+*.mp4
+*.mp3
+*.wav
