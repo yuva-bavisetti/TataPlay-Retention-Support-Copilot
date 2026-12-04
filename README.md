@@ -2,7 +2,7 @@
 
 ## Overview
 
-This capstone uses fictional subscriber accounts, recharge transactions, tickets, policies and prices to study April 2026 churn. The observation window ends on 31 March 2026. All amounts are in INR. Part A turns the raw exports into three clean tables and a SQLite database for the later modelling and support tasks.
+This capstone uses fictional subscriber accounts, recharge transactions, tickets, policies and prices to study April 2026 churn. The observation window ends on 31 March 2026. All amounts are in INR. Part A produces the clean tables and SQLite database. Part B estimates churn probabilities. Part C combines those probabilities with predicted recharge amounts to rank subscribers by the revenue at risk.
 
 ## Reproduce
 
@@ -37,6 +37,12 @@ From a fresh clone, use Windows PowerShell with 64-bit Python 3.12 and run these
 
    ```powershell
    .\.venv\Scripts\python.exe part_b.py
+   ```
+
+6. Fit the subscriber segments and spend models, then write the assignments and the 15 highest-priority accounts.
+
+   ```powershell
+   .\.venv\Scripts\python.exe part_c.py
    ```
 
 Setup was verified on 64-bit Windows with Python 3.12.10, pip 26.3, SQLite 3.49.1 and Git 2.56.0.windows.2. The reference run used Python 3.11. All eight versioned assignment libraries matched the reference, their imports succeeded and `pip check` passed. The full environment is recorded in `requirements.txt` from `pip freeze`.
@@ -351,7 +357,103 @@ The selected pipeline was saved to `outputs/churn_model.joblib`, reloaded, and r
 
 ## Part C
 
-Subscriber segmentation, spend modelling and revenue-at-risk ranking are planned after churn scoring.
+### Choosing the number of segments
+
+K-means used tenure in months, weekly viewing hours and monthly recharge in INR for all 2,400 clean subscribers. StandardScaler gave each input a comparable scale. Each fit used 10 initialisations and random state 42. Churn entered the analysis only after fitting, to describe the groups.
+
+| K | Measured inertia | Reference inertia | Measured silhouette | Reference silhouette |
+| ---: | ---: | ---: | ---: | ---: |
+| 2 | 3,728.2189 | 3,728.2 | 0.419924 | 0.420 |
+| 3 | 2,812.9584 | 2,813.0 | 0.346376 | 0.346 |
+| 4 | 2,193.9332 | 2,193.9 | 0.340011 | 0.340 |
+| 5 | 1,781.0921 | 1,781.1 | 0.343365 | 0.343 |
+| 6 | 1,502.4758 | 1,502.5 | 0.344029 | 0.344 |
+| 7 | 1,292.8304 | 1,292.8 | 0.363811 | 0.364 |
+| 8 | 1,191.4169 | 1,191.4 | 0.335532 | 0.336 |
+
+Eight centres can sit closer to subscribers than two, reducing the sum of squared distances, while K=2 has the best silhouette because its two broad groups are more distinctly separated relative to their internal spread. The elbow is gradual. We chose **K=4** because the inertia improvement tapers from about 619 at the fourth centre to 413 at the fifth, the fifth improves silhouette by only 0.0034, and four groups already distinguish subscribers who warrant different actions.
+
+### Profiles and actions
+
+Cluster IDs are arbitrary labels with no inherent order. Each profile below uses the mean within its group. Premium has the highest mean spend and At-Risk has the highest observed churn rate.
+
+| ID | Segment | Subscribers | Tenure (months) | Viewing (hours/week) | Monthly recharge (INR) | Churn rate | Suggested action |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 0 | Budget Viewers | 593 | 23.58 | 7.08 | 301.33 | 22.43% | Review whether a lower-cost pack covers the channels they use. |
+| 1 | Established Regulars | 543 | 34.16 | 22.24 | 559.73 | 13.44% | Offer a plan review at renewal to keep their regular channels covered. |
+| 2 | Premium | 480 | 34.20 | 33.64 | 942.32 | 10.63% | Prioritise follow-up on unresolved service issues for these high-spend accounts. |
+| 3 | At-Risk | 784 | 6.32 | 14.85 | 513.51 | 32.78% | Check in during the first renewal cycles to resolve recharge or setup problems. |
+
+All four sizes match the K=4 reference. The assignments for all 2,400 IDs are in `outputs/segments.csv`.
+
+### Assigning a new subscriber by hand
+
+For each feature, subtract the fitted population mean and divide by the fitted population standard deviation. The table uses the same feature order as the model.
+
+| Feature | New value | Mean | Population SD | Standardised value |
+| --- | ---: | ---: | ---: | ---: |
+| Tenure (months) | 4 | 22.460000 | 15.303351 | −1.206272 |
+| Viewing (hours/week) | 15 | 18.359208 | 10.413543 | −0.322581 |
+| Monthly recharge (INR) | 520 | 557.301250 | 261.045940 | −0.142892 |
+
+For each centre, square the difference from the new subscriber on each of the three standardised features, add the squares and take the square root. Values below are rounded for display. The assignment uses full precision.
+
+| ID | Standardised centre (tenure, viewing, recharge) | Euclidean distance calculation | Distance |
+| ---: | --- | --- | ---: |
+| 0 | (0.073414, −1.083411, −0.980578) | √(1.637594 + 0.578862 + 0.701718) | 1.708266 |
+| 1 | (0.762852, 0.372675, 0.007458) | √(3.877448 + 0.483380 + 0.022605) | 2.093665 |
+| 2 | (0.767288, 1.467296, 1.474919) | √(3.894939 + 3.203659 + 2.617311) | 3.117035 |
+| 3 | (−1.055969, −0.337899, −0.166713) | √(0.022591 + 0.000235 + 0.000567) | 0.152947 |
+
+The smallest distance is **0.152947** to **At-Risk**, followed by 1.708266 to Budget Viewers. Both match the approximate reference distances of 0.15 and 1.7. Calling `kmeans.predict` with the fitted scaler's output also returned ID 3.
+
+### Viewing correlations
+
+Pearson correlations across the 2,400 subscribers are shown below. Total, HD and sports are hours per week. Channels is the number of channels watched.
+
+| Feature | Total hours | HD hours | Sports hours | Channels |
+| --- | ---: | ---: | ---: | ---: |
+| Total hours | 1.000000 | 0.978803 | 0.946901 | 0.937840 |
+| HD hours | 0.978803 | 1.000000 | 0.926689 | 0.920845 |
+| Sports hours | 0.946901 | 0.926689 | 1.000000 | 0.891373 |
+| Channels | 0.937840 | 0.920845 | 0.891373 | 1.000000 |
+
+Five pairs exceed 0.9 in absolute correlation. Total hours correlates with HD (0.979), sports (0.947) and channels (0.938), and HD correlates with sports (0.927) and channels (0.921). Sports and channels fall below the cutoff at 0.891. Multicollinearity means predictors carry overlapping information, which can make the estimated contribution of any one of them sensitive to the training sample.
+
+### Predicting next-cycle spend
+
+The spend target, `next_cycle_recharge_inr`, is observed for the 1,886 subscribers who stayed. The seven predictors were monthly recharge, tenure, total weekly hours, HD hours, sports hours, channels watched and support calls in the previous 90 days. The specified 80/20 split with seed 42 gave **1,508 training** and **378 test** rows. Each estimator used a StandardScaler fitted inside its pipeline. Five-fold cross-validation on the training rows selected Ridge and Lasso alpha from 0.001, 0.01, 0.1, 0.5, 1, 2, 3, 10, 30 and 100 using mean R². Lasso used 10,000 maximum iterations.
+
+| Model | Best alpha | Mean training CV R² | Test R² | Test MAE (INR) | Test RMSE (INR) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Linear regression | — | 0.994115 | 0.992995 | 20.1567 | 24.7015 |
+| Ridge | 0.01 | 0.994115 | 0.992995 | 20.1564 | 24.7010 |
+| Lasso | 0.1 | 0.994121 | 0.993025 | 20.1135 | 24.6488 |
+
+All three test results match the approximate reference of R² 0.993, MAE INR 20 and RMSE INR 25. Both chosen alphas match exactly. Lasso set **tenure_months, hours_watched_per_week and channels_watched** to exactly zero, matching the reference. Its penalty on absolute coefficient size can shrink a coefficient all the way to zero. Once other viewing features capture a shared signal, a redundant predictor may add too little accuracy to justify its penalty.
+
+### Coefficient stability
+
+Each row below uses the same random 80% sample of training rows for both fits. Each pipeline refits its own scaler. The reported coefficient is for one standard deviation of total weekly viewing hours on that subsample.
+
+| Subsample seed | Linear hours coefficient | Ridge hours coefficient (alpha 30) |
+| ---: | ---: | ---: |
+| 0 | −5.731495 | 13.259816 |
+| 1 | −1.712164 | 15.553740 |
+| 2 | −4.838557 | 13.581189 |
+| 3 | −7.736449 | 13.023673 |
+| 4 | −4.733469 | 13.786055 |
+| **Population SD (ddof=0)** | **1.945144** | **0.895522** |
+
+Ridge's coefficient varied less across samples, matching the reference SDs of about 1.95 and 0.90. The change of sign between estimators illustrates how correlated inputs can share predictive weight in different ways. A good spend prediction alone does not establish an independent effect of an extra hour of viewing.
+
+### Revenue at risk
+
+For each of Part B's 480 test subscribers, the tuned Ridge pipeline estimates the next recharge **if the subscriber stays**. Multiplying that estimate by the saved churn probability gives the amount at risk. For example, TP00798 ranks first with a probability of 0.817617 and an estimated recharge of INR 973.55, giving INR 796.00 at risk. The ranking uses full precision and includes subscribers who left.
+
+The top 15 sum to **INR 8,716.53** of estimated next-cycle revenue at risk. **12 of 15 actually churned (80%)**, matching the reference of 12 and exceeding the required minimum of 9. The complete ordered list and segment names are in `outputs/retention_priority.csv`.
+
+These test subscribers' outcomes were already known, and all 377 stayers among them also appeared in the separate spend-training split. The list illustrates retrospective prioritisation. A forward-looking evaluation would score a later cohort before observing its outcomes.
 
 ## Part D
 
@@ -359,4 +461,4 @@ The planned support pipelines use the supplied offline mock for chat and Chroma'
 
 ## Limitations and Next Steps
 
-The inputs represent one synthetic observation window. Part B will use the clean tables to estimate April churn with training, validation and held-out test sets.
+The inputs represent one synthetic observation window. A later billing cycle with newly observed outcomes would allow a prospective check of churn predictions and the revenue-at-risk ranking.
