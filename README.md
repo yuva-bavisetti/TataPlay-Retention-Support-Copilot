@@ -45,6 +45,13 @@ From a fresh clone, use Windows PowerShell with 64-bit Python 3.12 and run these
    .\.venv\Scripts\python.exe part_c.py
    ```
 
+7. Run the offline client demonstrations, ticket classification and ticket extraction.
+
+   ```powershell
+   $env:LLM_MODE = "mock"
+   .\.venv\Scripts\python.exe tickets.py
+   ```
+
 Setup was verified on 64-bit Windows with Python 3.12.10, pip 26.3, SQLite 3.49.1 and Git 2.56.0.windows.2. The reference run used Python 3.11. All eight versioned assignment libraries matched the reference, their imports succeeded and `pip check` passed. The full environment is recorded in `requirements.txt` from `pip freeze`.
 
 | Library | Installed | Library | Installed |
@@ -457,7 +464,64 @@ These test subscribers' outcomes were already known, and all 377 stayers among t
 
 ## Part D
 
-The planned support pipelines use the supplied offline mock for chat and Chroma's SentenceTransformerEmbeddingFunction with all-MiniLM-L6-v2 for local policy retrieval. The embedding weights require a free download on first use.
+### D1. Reliable chat client
+
+`call_llm(messages, temperature=0.0, max_tokens=300)` sends the model name `openai/gpt-4o-mini`, messages, temperature and token limit. It uses JSON content type and a Bearer header. The default transport is the supplied offline mock. For optional live use, setting `LLM_MODE=live` selects `requests.post` and reads the credential from `OPENROUTER_API_KEY` in the environment. The evaluation command runs offline.
+
+| Demonstration after resetting the mock | Observed result |
+| --- | --- |
+| Omit the Authorization header, then separately use an incorrect URL | HTTP 401 and HTTP 404 respectively |
+| Ask “What is my name?” with max_tokens=3 | Returned “I do” and reported finish_reason="length" |
+| Ask the question alone, then send it with “My name is Asha.” and the previous assistant reply | “I do not know your name.” and “Your name is Asha.” respectively. The conversation history supplies the name. |
+| Complete 30 logical calls | 33 posts, including 3 recovered HTTP 429 responses |
+
+HTTP 400, 401 and 404 raise an error on the first response. For HTTP 429 the client waits 0.05, 0.10 and 0.20 seconds before the three permitted retries. A fourth consecutive 429 raises an error.
+
+### D2. Ticket classification
+
+The classifier processed the same 146 readable tickets for each prompt and scored the literal reply against the ticket label. Four tickets contained only “...”. The weak prompt requested classification, the zero-shot prompt restricted the response to one of four labels, and the few-shot prompt added all 13 supplied examples as alternating Ticket and Label lines. Each run began with a fresh mock counter.
+
+| Prompt | Valid labels | Correct | Accuracy | Recovered 429s |
+| --- | ---: | ---: | ---: | ---: |
+| Weak | 0 | 0 | 0.00% | 18 |
+| Strong zero-shot | 146 | 123 | 84.25% | 18 |
+| Few-shot | 146 | 142 | 97.26% | 18 |
+
+The weak prompt returned prose. The four remaining few-shot errors each mention two intents.
+
+| ID | Original text | True | Predicted |
+| --- | --- | --- | --- |
+| T0041 | Subscriber ID TP01253. My last recharge went through fine, now I want to move to the Premium plan. | plan_change | billing |
+| T0094 | I want to cancel my subscription because the picture keeps freezing. | cancellation | signal |
+| T0110 | Subscriber ID TP00447. I do not want to cancel, but there is no signal since last night. | signal | cancellation |
+| T0136 | Subscriber ID TP02248. I do not want to cancel, but there is no signal since last night. Please help. | signal | cancellation |
+
+Add labelled examples where a customer mentions a resolved issue or explicitly rejects cancellation. Teach the classifier to identify the current requested action, then evaluate the change on fresh mixed-intent tickets.
+
+Reasoning through several steps could justify extra tokens for a case that requires reconciling a payment timeline with policy exceptions. These short routing requests need one label, and examples already produce 142 correct replies at that output length.
+
+### D3. Validated ticket extraction
+
+| Pydantic input | Observed result |
+| --- | --- |
+| urgency as the string "3" | Converted to integer 3 |
+| urgency=9 | ValidationError on urgency, type `less_than_equal` |
+| category="refund" | ValidationError on category, type `literal_error` |
+
+The extraction prompt supplies the parser's schema instructions and passes the original ticket text verbatim. When parsing fails, the chain appends the rejected assistant reply and the actual error in a user message beginning with `VALIDATION ERROR:`. Each ticket gets up to two correction attempts. Transport retries are counted separately.
+
+| Outcome in original file order | Tickets |
+| --- | ---: |
+| Valid on attempt 1 | 118 |
+| Valid on attempt 2 | 28 |
+| Manual review after attempt 3 | 4 |
+| Total | 150 |
+
+Of **32 first-attempt failures**, 16 were invalid JSON (12 chatty replies and 4 unreadable tickets). The other 16 were valid JSON with invalid fields (6 urgency values of 7 and 10 unsupported categories). The client recovered 23 rate limits. Of 146 validated records, 31 requested refunds and 75 lacked a subscriber ID.
+
+`outputs/ticket_classification.csv` records both constrained predictions. `outputs/ticket_extractions.jsonl` records each ticket ID, status, attempt count and validated object or null. In production, the four manual-review tickets would enter a human queue with their original text and validation history. An agent would obtain clarification before approving any account or refund action.
+
+An offline replay reproduced both ticket exports byte for byte. Reading the saved rows independently confirmed the classification totals, extraction attempt counts, refund flags and missing subscriber IDs.
 
 ## Limitations and Next Steps
 
