@@ -52,6 +52,13 @@ From a fresh clone, use Windows PowerShell with 64-bit Python 3.12 and run these
    .\.venv\Scripts\python.exe tickets.py
    ```
 
+8. Evaluate policy retrieval and generate `outputs/rag_eval.csv`. The first run downloads the free all-MiniLM-L6-v2 weights to the user cache. Chat generation runs locally through the supplied mock.
+
+   ```powershell
+   $env:LLM_MODE = "mock"
+   .\.venv\Scripts\python.exe policy_qa.py
+   ```
+
 Setup was verified on 64-bit Windows with Python 3.12.10, pip 26.3, SQLite 3.49.1 and Git 2.56.0.windows.2. The reference run used Python 3.11. All eight versioned assignment libraries matched the reference, their imports succeeded and `pip check` passed. The full environment is recorded in `requirements.txt` from `pip freeze`.
 
 | Library | Installed | Library | Installed |
@@ -522,6 +529,41 @@ Of **32 first-attempt failures**, 16 were invalid JSON (12 chatty replies and 4 
 `outputs/ticket_classification.csv` records both constrained predictions. `outputs/ticket_extractions.jsonl` records each ticket ID, status, attempt count and validated object or null. In production, the four manual-review tickets would enter a human queue with their original text and validation history. An agent would obtain clarification before approving any account or refund action.
 
 An offline replay reproduced both ticket exports byte for byte. Reading the saved rows independently confirmed the classification totals, extraction attempt counts, refund flags and missing subscriber IDs.
+
+### D4. Retrieval-augmented policy assistant
+
+`policy_qa.py` splits the five fictional policy documents into overlapping character windows. A 400-character window with 60 characters of overlap starts at 0, 340, 680 and so on, while `start + overlap < len(text)`. Chroma's SentenceTransformerEmbeddingFunction encodes the chunks and questions locally with all-MiniLM-L6-v2. An in-memory Chroma collection uses explicit cosine distance, unique chunk IDs and metadata for source filename and chunk number. The returned similarity is 1 minus distance.
+
+| Source policy | Chunks at 400/60 | Chunks at 200/30 |
+| --- | ---: | ---: |
+| Cancellation | 2 | 4 |
+| Plan change | 3 | 5 |
+| Recharge and refund | 3 | 6 |
+| Retention offers | 3 | 5 |
+| Technical support | 2 | 5 |
+| **Total** | **13** | **25** |
+
+On the 12 answerable questions, semantic retrieval ranked the correct file first **12/12** times and found it in the top three **12/12** times. The whole-file keyword baseline scored **9/12** using distinct lowercase words matched by `[a-z]+`, excluding the mock stopwords and resolving ties by alphabetical filename. Embeddings connect wording such as “switch to a cheaper pack” with the policy's term “downgrade.” Exact word overlap misses some of these paraphrases.
+
+The answerable top-1 similarities ranged from **0.333993 to 0.636555**, with a mean of **0.513531**. The four unanswerable questions gave the following top matches.
+
+| Question topic | Nearest policy | Top-1 similarity |
+| --- | --- | ---: |
+| Cricket World Cup final | Recharge and refund | 0.069392 |
+| Paneer butter masala recipe | Plan change | −0.046615 |
+| Student discount | Retention offers | 0.295445 |
+| International roaming on the mobile app | Plan change | 0.303702 |
+
+The roaming question came closest to acceptance. It resembles a subscriber asking about service options, even though the plan-change policy gives no roaming terms. The midpoint of 0.333993 and 0.303702 gave a rejection threshold of **0.318848**. The gap was **0.030291**, leaving only about **0.015145** on either side. The same 16 questions supplied the calibration and evaluation, so a borderline result could change with a new question or embedding build.
+
+`retrieve(query, k=3)` returns ranked source filenames, similarities and chunk text. `answer(question)` returns answer text and sources. Below the threshold it returns exactly “I don't have enough information to answer that.” with an empty source list and zero model calls. Otherwise the offline mock receives a context-only instruction, three filename-labelled passages and the question.
+
+| Evaluation | 400 characters / overlap 60 | 200 characters / overlap 30 |
+| --- | ---: | ---: |
+| Expected fact present in a top-three chunk | 12/12 | 11/12 |
+| Grounded answer contains expected fact | 12/12 | 8/12 |
+
+At 400/60, all **4/4** unanswerable questions received the exact fallback. Without grounding or rejection, **16/16** received the same invented claim of three working days and an INR 500 fee. The comparison uses the same calibrated threshold and checks for the expected fact even if the mock returns a sentence fragment. Shorter windows can split a rule from its amount or qualifying condition. Retrieving the correct file can therefore leave the assistant with an incomplete passage, which explains why answer quality fell even when the source was correct.
 
 ## Limitations and Next Steps
 

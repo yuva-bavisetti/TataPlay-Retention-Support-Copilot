@@ -8,6 +8,7 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.cache/
 .ipynb_checkpoints/
 
 # Local credentials, editors and machine-specific settings
