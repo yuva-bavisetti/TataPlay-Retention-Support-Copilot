@@ -1,3 +1,6 @@
 # Preserve the supplied scripts byte-for-byte on Windows checkouts.
 /generate_data.py text eol=lf
 /mock_llm.py text eol=lf
+
+# The supplied generator's CSV writer uses CRLF on every platform.
+/data/clean/plans.csv text eol=crlf
