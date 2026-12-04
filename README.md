@@ -33,6 +33,12 @@ From a fresh clone, use Windows PowerShell with 64-bit Python 3.12 and run these
    .\.venv\Scripts\python.exe part_a.py
    ```
 
+5. Train and evaluate the churn models.
+
+   ```powershell
+   .\.venv\Scripts\python.exe part_b.py
+   ```
+
 Setup was verified on 64-bit Windows with Python 3.12.10, pip 26.3, SQLite 3.49.1 and Git 2.56.0.windows.2. The reference run used Python 3.11. All eight versioned assignment libraries matched the reference, their imports succeeded and `pip check` passed. The full environment is recorded in `requirements.txt` from `pip freeze`.
 
 | Library | Installed | Library | Installed |
@@ -234,7 +240,114 @@ Payments are ordered by recharge date and then recharge ID. The running total re
 
 ## Part B
 
-Churn modelling is planned after the clean tables are available.
+### Business framing
+
+| Question | Answer |
+| --- | --- |
+| Decision | Which subscribers should receive a retention alert before April? |
+| Who acts | The retention desk contacts flagged subscribers and offers appropriate help. |
+| Target | `churned` in April 2026. |
+| Type | Binary category, 1 for churn and 0 for staying. |
+| Error costs | A missed churner costs INR 1,200 and an unnecessary offer costs INR 300. |
+
+There are 514 churners among 2,400 subscribers (21.42%). The features cover the observation window ending 2026-03-31. Counts include successful and failed attempts from October 2025 through March 2026, and recency is days since the last successful recharge. Recency is missing for 76 subscribers.
+
+### Split, leakage and preprocessing
+
+The training set has 1,440 rows and 308 churners, validation has 480 and 103, and test has 480 and 103. Training fits models and cross-validation folds, validation chooses the threshold and model, and test is used after those choices are fixed. No imputer, scaler, encoder or threshold search saw test rows.
+
+The model uses 12 numeric and four categorical features listed in `features.py`. `closure_request_logged` is recorded during the exit and `next_cycle_recharge_inr` is known after the next cycle, so both are excluded from usable predictors. The isolated leakage experiment adds them, using median imputation for missing next-cycle amounts.
+
+| Validation forest | Accuracy | Churn F1 |
+| --- | ---: | ---: |
+| Without leakage | 0.823 | 0.514 |
+| With leakage | 0.983 | 0.961 |
+
+The leaky score uses information unavailable at prediction time. It cannot be reproduced when the retention desk must act.
+
+The training-fitted ColumnTransformer produces 31 columns. Its median age is 38.0 and the tenure scaler mean is 22.65 months, compared with the full-data mean of 22.46 months. The means differ because the training sample is a subset. Numeric median imputation and scaling and categorical most-frequent imputation and one-hot encoding are inside each model pipeline. The code asserts the transformed training values contain no missing data.
+
+### Baselines and overfitting
+
+| Validation model | Training accuracy | Accuracy | Precision | Recall | Churn F1 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Always stays | — | 0.785 | 0 | 0 | 0 |
+| Logistic regression | 0.833 | 0.833 | 0.646 | 0.495 | 0.560 |
+| Unrestricted tree | 1.000 | 0.750 | 0.429 | 0.495 | 0.459 |
+| Default forest | 1.000 | 0.823 | 0.625 | 0.437 | 0.514 |
+
+| Tree max depth | Training accuracy | Validation F1 |
+| ---: | ---: | ---: |
+| 1 | 0.815 | 0.434 |
+| 2 | 0.832 | 0.413 |
+| 3 | 0.839 | 0.408 |
+| 4 | 0.844 | 0.422 |
+| 5 | 0.863 | 0.529 |
+| 6 | 0.883 | 0.545 |
+| 7 | 0.908 | 0.488 |
+| 8 | 0.924 | 0.489 |
+| 9 | 0.944 | 0.468 |
+| 10 | 0.957 | 0.440 |
+
+Training accuracy rises while validation F1 falls after depth 6, showing increased fitting to the training sample. Greedy splits can capture incidental patterns that do not generalise.
+
+### Training-only cross-validation
+
+StratifiedKFold uses five shuffled folds and random state 42. Logistic regression tested five C values over 25 fits, and the forest tested 45 combinations over 225 fits, excluding the final refit.
+
+| Model | Best parameters | Mean CV F1 | Fold standard deviation |
+| --- | --- | ---: | ---: |
+| Logistic regression | C=100 | 0.5073 | 0.0352 |
+| Random forest | max_depth=8, max_features=5, n_estimators=100 | 0.4385 | 0.0614 |
+
+Logistic regression has the smaller fold standard deviation, indicating more consistent F1 across these training folds. This matters because performance that varies less with the sample is easier to rely on.
+
+### Validation costs and held-out test
+
+Each validation cost is INR 1,200 per false negative plus INR 300 per false positive. Thresholds are evaluated in ascending order and the first minimum is selected.
+
+| Threshold | Logistic cost INR | Forest cost INR |
+| ---: | ---: | ---: |
+| 0.10 | 65,400 | 76,800 |
+| 0.15 | 61,200 | 63,600 |
+| 0.20 | 56,400 | 55,800 |
+| 0.25 | 60,600 | 54,300 |
+| 0.30 | 61,500 | 53,100 |
+| 0.35 | 62,400 | 58,800 |
+| 0.40 | 63,900 | 58,200 |
+| 0.45 | 66,600 | 66,000 |
+| 0.50 | 72,300 | 75,600 |
+| 0.55 | 75,300 | 89,700 |
+| 0.60 | 79,500 | 100,500 |
+| 0.65 | 80,400 | 107,100 |
+| 0.70 | 85,800 | 109,200 |
+| 0.75 | 88,500 | 118,800 |
+| 0.80 | 91,800 | 122,400 |
+| 0.85 | 98,400 | 122,400 |
+| 0.90 | 109,200 | 123,600 |
+
+The forest at threshold 0.30 was chosen using its validation cost of INR 53,100, compared with INR 56,400 for logistic regression at 0.20. The forest is less directly explainable than logistic coefficients, but its validation cost is lower for the specified business costs. Feature importance can give the retention desk a broad explanation of the signals used. Both model and threshold were fixed before test evaluation.
+
+| Test model | TN | FP | FN | TP | Precision | Recall | F1 | Cost INR |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Logistic, 0.20 | 275 | 102 | 17 | 86 | 0.457 | 0.835 | 0.591 | 51,000 |
+| Forest, 0.30 | 310 | 67 | 29 | 74 | 0.525 | 0.718 | 0.607 | 54,900 |
+
+No action costs INR 123,600 and offering everybody costs INR 113,100. The selected forest costs 44.4% of no action, below the 60% limit, with recall 0.718 and F1 0.607, above 0.55 and 0.50. The forest validation cost differs from the reference INR 51,900 by INR 1,200, within the stated tolerance. Test forest counts differ by one true negative and one false positive from the reference.
+
+### Model explanation and persistence
+
+| Forest feature | Importance |
+| --- | ---: |
+| numeric__support_calls_90d | 0.1961 |
+| numeric__recency_days | 0.0906 |
+| numeric__tenure_months | 0.0818 |
+| numeric__n_success_6m | 0.0786 |
+| numeric__hd_hours_per_week | 0.0668 |
+
+The tuned logistic coefficients on standardised inputs are +1.075 for support calls, −0.511 for tenure and +0.211 for failed recharges. Holding the other predictors fixed, more support calls and failed recharges are associated with higher churn odds, while longer tenure is associated with lower churn odds.
+
+The selected pipeline was saved to `outputs/churn_model.joblib`, reloaded, and reproduced test predictions and probabilities exactly. `outputs/test_scores.csv` contains 480 test subscribers with subscriber_id, churn_probability and churned. `features.py` accepts subscriber and recharge DataFrames, including rows read from SQLite, for reuse in the later copilot.
 
 ## Part C
 
