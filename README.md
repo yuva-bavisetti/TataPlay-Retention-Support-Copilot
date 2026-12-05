@@ -59,6 +59,14 @@ From a fresh clone, use Windows PowerShell with 64-bit Python 3.12 and run these
    .\.venv\Scripts\python.exe policy_qa.py
    ```
 
+9. Build and validate the 15 retention briefs using the cached embedding model.
+
+   ```powershell
+   $env:LLM_MODE = "mock"
+   $env:HF_HUB_OFFLINE = "1"
+   .\.venv\Scripts\python.exe copilot.py
+   ```
+
 Setup was verified on 64-bit Windows with Python 3.12.10, pip 26.3, SQLite 3.49.1 and Git 2.56.0.windows.2. The reference run used Python 3.11. All eight versioned assignment libraries matched the reference, their imports succeeded and `pip check` passed. The full environment is recorded in `requirements.txt` from `pip freeze`.
 
 | Library | Installed | Library | Installed |
@@ -565,6 +573,35 @@ The roaming question came closest to acceptance. It resembles a subscriber askin
 
 At 400/60, all **4/4** unanswerable questions received the exact fallback. Without grounding or rejection, **16/16** received the same invented claim of three working days and an INR 500 fee. The comparison uses the same calibrated threshold and checks for the expected fact even if the mock returns a sentence fragment. Shorter windows can split a rule from its amount or qualifying condition. Retrieving the correct file can therefore leave the assistant with an incomplete passage, which explains why answer quality fell even when the source was correct.
 
+### D5. Retention briefs
+
+For each account in Part C's priority list, `build_brief(subscriber_id)` reads the subscriber and recharges from SQLite. It checks the SQL failure count against Part B's shared feature builder, which counts successful and failed recharges and measures days since the last success through 31 March 2026. The saved churn pipeline receives the same 16 features as during training, with database nulls converted to missing values.
+
+All **15/15** re-scores agreed with both the priority file and the held-out score file to four decimals. The largest absolute difference from the priority score was **0.0**. The unrounded file probability determines the band.
+
+| Risk band | Probability | Actual | Illustrative reference |
+| --- | --- | ---: | ---: |
+| High | At least 0.40 | 14 | 13 |
+| Medium | At least 0.20 and below 0.40 | 1 | 2 |
+| Low | Below 0.20 | 0 | 0 |
+
+The copilot retrieves three policy passages with D4's 400-character windows and 60-character overlap. The offline writer receives the ID, band, tenure, failed-recharge count and Part C segment, followed by the three labelled passages. D3's correction loop checks the response with Pydantic and retries if the fields or policy decision fail validation.
+
+| First matching condition | Recommended action | Actual | Illustrative reference |
+| --- | --- | ---: | ---: |
+| High with at least 3 failed recharges | Offer an auto-renew setup call and a 7-day grace extension | 4 | 4 |
+| Remaining High with at least 12 months of tenure | Offer a 15% loyalty discount on the next three recharges | 4 | 4 |
+| Remaining High | Offer a free add-on pack for two months | 6 | 5 |
+| Medium or Low | Continue monitoring without a retention offer | 1 | 2 |
+
+All **15/15** saved records in `outputs/retention_briefs.jsonl` passed schema validation, matched their priority IDs and bands, followed the first applicable rule and cited the retrieved `retention_offers_policy.txt`. The illustrative counts depend on the fitted model. TP01015 scored **0.402137**, placing it just above the High cutoff. Its 16 months of tenure and two failures qualified it for the loyalty discount. A retention desk would still check offer history and approve an offer before applying it.
+
 ## Limitations and Next Steps
 
-The inputs represent one synthetic observation window. A later billing cycle with newly observed outcomes would allow a prospective check of churn predictions and the revenue-at-risk ranking.
+- The subscriber data and policy terms are fictional. Real-world use would require evidence from actual subscribers and approved policies.
+- The study covers one observation window and one churn month. Repeating it across later billing cycles would test whether the model remains reliable over time.
+- The priority list ranks a retrospective test cohort. A prospective retention trial would show whether acting on the ranking actually prevents lost revenue.
+- Some churn-test accounts also appear in the separate spend model's training cohort. A shared subscriber holdout would give a cleaner evaluation of the combined ranking.
+- The deterministic mock tests prompt structure, retries and validation. Evaluating ambiguous requests and varied model wording would require a separate evaluation set.
+- The retrieval threshold had a similarity margin of about 0.015 on each side in the calibration questions. New borderline questions would test how well the fallback generalises.
+- Semantic retrieval requires a one-time download of the embedding weights. A fresh offline installation needs those weights provisioned in advance.
