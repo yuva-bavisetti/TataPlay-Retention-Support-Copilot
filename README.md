@@ -52,10 +52,11 @@ From a fresh clone, use Windows PowerShell with 64-bit Python 3.12 and run these
    .\.venv\Scripts\python.exe tickets.py
    ```
 
-8. Evaluate policy retrieval and generate `outputs/rag_eval.csv`. The first run downloads the free all-MiniLM-L6-v2 weights to the user cache. Chat generation runs locally through the supplied mock.
+8. Evaluate policy retrieval and generate `outputs/rag_eval.csv`. On a new machine this step needs internet access to Hugging Face to download the public all-MiniLM-L6-v2 weights (about 90 MB). Allow extra time for the first download. After an interrupted download, repeat this step using the same user cache. Chat generation uses the local mock throughout.
 
    ```powershell
    $env:LLM_MODE = "mock"
+   $env:HF_HUB_OFFLINE = "0"
    .\.venv\Scripts\python.exe policy_qa.py
    ```
 
@@ -76,6 +77,8 @@ Setup was verified on 64-bit Windows with Python 3.12.10, pip 26.3, SQLite 3.49.
 | scikit-learn | 1.9.1 | ChromaDB | 1.5.9 |
 | joblib | 1.6.0 | sentence-transformers | 6.3.0 |
 | PyTorch | 2.15.0 | requests | 2.34.2 |
+
+The final Windows reproduction used a fresh clone and virtual environment with all 115 frozen distributions. The generated files shipped in the clone were set aside before step 3. Step 8 downloaded MiniLM into an empty cache, and step 9 used those same weights offline. The downloaded `model.safetensors` was 90,868,376 bytes and its SHA-256 matched the public model manifest for revision `1110a243fdf4706b3f48f1d95db1a4f5529b4d41`.
 
 ## Part A
 
@@ -328,7 +331,7 @@ StratifiedKFold uses five shuffled folds and random state 42. Logistic regressio
 | Logistic regression | C=100 | 0.5073 | 0.0352 |
 | Random forest | max_depth=8, max_features=5, n_estimators=100 | 0.4385 | 0.0614 |
 
-Logistic regression has the smaller fold standard deviation, indicating more consistent F1 across these training folds. This matters because performance that varies less with the sample is easier to rely on.
+Mean logistic CV F1 was 0.4149, 0.4996, 0.5031, 0.5047 and 0.5073 for C of 0.01, 0.1, 1, 10 and 100 respectively. Every C from 0.1 upward was within 0.01 of the best. Logistic regression has the smaller fold standard deviation, indicating more consistent F1 across these training folds. This matters because performance that varies less with the sample is easier to rely on.
 
 ### Validation costs and held-out test
 
@@ -354,7 +357,7 @@ Each validation cost is INR 1,200 per false negative plus INR 300 per false posi
 | 0.85 | 98,400 | 122,400 |
 | 0.90 | 109,200 | 123,600 |
 
-The forest at threshold 0.30 was chosen using its validation cost of INR 53,100, compared with INR 56,400 for logistic regression at 0.20. The forest is less directly explainable than logistic coefficients, but its validation cost is lower for the specified business costs. Feature importance can give the retention desk a broad explanation of the signals used. Both model and threshold were fixed before test evaluation.
+The forest at threshold 0.30 was chosen using its validation cost of INR 53,100, compared with INR 56,400 for logistic regression at 0.20. At those thresholds the forest also classified 80.0% of validation accounts correctly, compared with 72.7% for logistic regression. Logistic coefficients are easier to explain to the retention desk, while forest feature importance identifies influential signals without giving their direction. The lower expected cost justified the forest, and both model and threshold were fixed before test evaluation.
 
 | Test model | TN | FP | FN | TP | Precision | Recall | F1 | Cost INR |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -373,7 +376,13 @@ No action costs INR 123,600 and offering everybody costs INR 113,100. The select
 | numeric__n_success_6m | 0.0786 |
 | numeric__hd_hours_per_week | 0.0668 |
 
-The tuned logistic coefficients on standardised inputs are +1.075 for support calls, −0.511 for tenure and +0.211 for failed recharges. Holding the other predictors fixed, more support calls and failed recharges are associated with higher churn odds, while longer tenure is associated with lower churn odds.
+The tuned logistic coefficients describe a one-standard-deviation increase in each feature, holding the other predictors fixed.
+
+| Feature | Coefficient | Business interpretation |
+| --- | ---: | --- |
+| Support calls in 90 days | +1.075 | Accounts with more recent support calls have higher estimated churn odds. |
+| Tenure in months | −0.511 | Longer-standing subscribers have lower estimated churn odds. |
+| Failed recharges in six months | +0.211 | Accounts with more failed payments have higher estimated churn odds. |
 
 The selected pipeline was saved to `outputs/churn_model.joblib`, reloaded, and reproduced test predictions and probabilities exactly. `outputs/test_scores.csv` contains 480 test subscribers with subscriber_id, churn_probability and churned. `features.py` accepts subscriber and recharge DataFrames, including rows read from SQLite, for reuse in the later copilot.
 

@@ -4,3 +4,6 @@
 
 # The supplied generator's CSV writer uses CRLF on every platform.
 /data/clean/plans.csv text eol=crlf
+
+# Preserve LF inside quoted policy answers as well as the CSV writer's CRLF records.
+/outputs/rag_eval.csv -text whitespace=cr-at-eol
